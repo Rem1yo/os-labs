@@ -1,16 +1,16 @@
 #include <arpa/inet.h>
-#include <errno.h>
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-#define DEFAULT_PORT 8080
+constexpr int default_port = 8080;
 
 static volatile sig_atomic_t was_sighup = 0;
 static volatile sig_atomic_t was_stop = 0;
@@ -24,42 +24,42 @@ static void signal_handler(int signal_number) {
 }
 
 static int parse_port(const char *text) {
-  char *end = NULL;
+  char *end = nullptr;
   errno = 0;
-  long port = strtol(text, &end, 10);
+  long port = std::strtol(text, &end, 10);
   if (errno != 0 || end == text || *end != '\0' || port < 1 || port > 65535) {
     return -1;
   }
-  return (int)port;
+  return static_cast<int>(port);
 }
 
 static int create_server(int port) {
   int server_fd = socket(AF_INET, SOCK_STREAM, 0);
   if (server_fd == -1) {
-    perror("socket");
+    std::perror("socket");
     return -1;
   }
 
   int reuse = 1;
   if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == -1) {
-    perror("setsockopt");
+    std::perror("setsockopt");
     close(server_fd);
     return -1;
   }
 
-  struct sockaddr_in address;
-  memset(&address, 0, sizeof(address));
+  sockaddr_in address;
+  std::memset(&address, 0, sizeof(address));
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = htonl(INADDR_ANY);
-  address.sin_port = htons((uint16_t)port);
+  address.sin_port = htons(static_cast<in_port_t>(port));
 
-  if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) == -1) {
-    perror("bind");
+  if (bind(server_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == -1) {
+    std::perror("bind");
     close(server_fd);
     return -1;
   }
   if (listen(server_fd, SOMAXCONN) == -1) {
-    perror("listen");
+    std::perror("listen");
     close(server_fd);
     return -1;
   }
@@ -68,7 +68,7 @@ static int create_server(int port) {
   // блокирующий accept тогда завис бы и перестал видеть сигналы
   int flags = fcntl(server_fd, F_GETFL, 0);
   if (flags == -1 || fcntl(server_fd, F_SETFL, flags | O_NONBLOCK) == -1) {
-    perror("fcntl");
+    std::perror("fcntl");
     close(server_fd);
     return -1;
   }
@@ -77,29 +77,29 @@ static int create_server(int port) {
 
 static int setup_signals(sigset_t *original_mask, sigset_t *wait_mask) {
   const int signals[] = {SIGHUP, SIGINT, SIGTERM};
-  const size_t count = sizeof(signals) / sizeof(signals[0]);
+  const std::size_t count = sizeof(signals) / sizeof(signals[0]);
 
   sigset_t blocked;
   sigemptyset(&blocked);
-  for (size_t i = 0; i < count; ++i) {
+  for (std::size_t i = 0; i < count; ++i) {
     sigaddset(&blocked, signals[i]);
   }
   // Сначала блокировка, потом обработчики: иначе сигнал успел бы выставить флаг
   // до цикла, и pselect уснул бы, не заметив его
   if (sigprocmask(SIG_BLOCK, &blocked, original_mask) == -1) {
-    perror("sigprocmask");
+    std::perror("sigprocmask");
     return -1;
   }
 
   struct sigaction action;
-  memset(&action, 0, sizeof(action));
+  std::memset(&action, 0, sizeof(action));
   action.sa_handler = signal_handler;
   action.sa_mask = blocked;
 
   *wait_mask = *original_mask;
-  for (size_t i = 0; i < count; ++i) {
-    if (sigaction(signals[i], &action, NULL) == -1) {
-      perror("sigaction");
+  for (std::size_t i = 0; i < count; ++i) {
+    if (sigaction(signals[i], &action, nullptr) == -1) {
+      std::perror("sigaction");
       return -1;
     }
     sigdelset(wait_mask, signals[i]);
@@ -111,16 +111,16 @@ static void read_client(int *client_fd) {
   char buffer[4096];
   ssize_t received = recv(*client_fd, buffer, sizeof(buffer), MSG_DONTWAIT);
   if (received > 0) {
-    printf("Получено байт: %zd\n", received);
+    std::printf("Получено байт: %zd\n", received);
     return;
   }
   if (received == -1 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
     return;
   }
   if (received == 0) {
-    printf("Клиент закрыл соединение\n");
+    std::printf("Клиент закрыл соединение\n");
   } else {
-    perror("recv");
+    std::perror("recv");
   }
   close(*client_fd);
   *client_fd = -1;
@@ -152,27 +152,27 @@ static int is_temporary_accept_error(int error) {
 }
 
 static int accept_client(int server_fd, int *client_fd) {
-  struct sockaddr_in peer;
+  sockaddr_in peer;
   socklen_t peer_size = sizeof(peer);
-  int new_fd = accept(server_fd, (struct sockaddr *)&peer, &peer_size);
+  int new_fd = accept(server_fd, reinterpret_cast<sockaddr *>(&peer), &peer_size);
   if (new_fd == -1) {
     if (is_temporary_accept_error(errno)) {
       return 0;
     }
-    perror("accept");
+    std::perror("accept");
     return -1;
   }
 
   char host[INET_ADDRSTRLEN] = "?";
   inet_ntop(AF_INET, &peer.sin_addr, host, sizeof(host));
-  printf("Новое соединение: %s:%u\n", host, (unsigned)ntohs(peer.sin_port));
+  std::printf("Новое соединение: %s:%u\n", host, static_cast<unsigned>(ntohs(peer.sin_port)));
 
   if (*client_fd == -1 && new_fd < FD_SETSIZE) {
     *client_fd = new_fd;
-    printf("Соединение оставлено\n");
+    std::printf("Соединение оставлено\n");
   } else {
     close(new_fd);
-    printf("Соединение закрыто: клиент уже есть\n");
+    std::printf("Соединение закрыто: клиент уже есть\n");
   }
   return 0;
 }
@@ -194,7 +194,7 @@ static int serve(int server_fd, const sigset_t *wait_mask) {
     }
 
     // Сигналы разблокированы только внутри этого вызова и в окне после него
-    int ready = pselect(max_fd + 1, &read_fds, NULL, NULL, NULL, wait_mask);
+    int ready = pselect(max_fd + 1, &read_fds, nullptr, nullptr, nullptr, wait_mask);
     int pselect_error = errno;
 
     // Linux при уже готовых дескрипторах возвращается из pselect, не вызывая
@@ -202,8 +202,8 @@ static int serve(int server_fd, const sigset_t *wait_mask) {
     if (ready >= 0) {
       sigset_t blocked_mask;
       if (sigprocmask(SIG_SETMASK, wait_mask, &blocked_mask) == -1 ||
-          sigprocmask(SIG_SETMASK, &blocked_mask, NULL) == -1) {
-        perror("sigprocmask");
+          sigprocmask(SIG_SETMASK, &blocked_mask, nullptr) == -1) {
+        std::perror("sigprocmask");
         status = -1;
         break;
       }
@@ -211,7 +211,7 @@ static int serve(int server_fd, const sigset_t *wait_mask) {
 
     if (was_sighup) {
       was_sighup = 0;
-      printf("Получен сигнал SIGHUP\n");
+      std::printf("Получен сигнал SIGHUP\n");
     }
     if (ready == -1) {
       // После ошибки содержимое read_fds не определено
@@ -219,7 +219,7 @@ static int serve(int server_fd, const sigset_t *wait_mask) {
         continue;
       }
       errno = pselect_error;
-      perror("pselect");
+      std::perror("pselect");
       status = -1;
       break;
     }
@@ -241,12 +241,12 @@ static int serve(int server_fd, const sigset_t *wait_mask) {
 }
 
 int main(int argc, char *argv[]) {
-  int port = DEFAULT_PORT;
+  int port = default_port;
   if (argc > 2 || (argc == 2 && (port = parse_port(argv[1])) == -1)) {
-    fprintf(stderr, "Использование: %s [порт 1-65535]\n", argv[0]);
+    std::fprintf(stderr, "Использование: %s [порт 1-65535]\n", argv[0]);
     return EXIT_FAILURE;
   }
-  setvbuf(stdout, NULL, _IOLBF, 0);
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
 
   sigset_t original_mask;
   sigset_t wait_mask;
@@ -259,16 +259,16 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
   if (server_fd >= FD_SETSIZE) {
-    fprintf(stderr, "Дескриптор %d не помещается в fd_set\n", server_fd);
+    std::fprintf(stderr, "Дескриптор %d не помещается в fd_set\n", server_fd);
     close(server_fd);
     return EXIT_FAILURE;
   }
-  printf("Сервер слушает порт %d, PID %ld\n", port, (long)getpid());
+  std::printf("Сервер слушает порт %d, PID %ld\n", port, static_cast<long>(getpid()));
 
   int status = serve(server_fd, &wait_mask);
 
   close(server_fd);
-  sigprocmask(SIG_SETMASK, &original_mask, NULL);
-  printf("Завершение работы\n");
+  sigprocmask(SIG_SETMASK, &original_mask, nullptr);
+  std::printf("Завершение работы\n");
   return status == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
